@@ -1,0 +1,47 @@
+using Microsoft.EntityFrameworkCore;
+using SagaEcommerce.Infrastructure.Extensions;
+using SagaEcommerce.Infrastructure.Idempotency;
+using SagaEcommerce.Infrastructure.Messaging;
+using SagaEcommerce.OrderService.Configuration;
+using SagaEcommerce.OrderService.Handlers;
+using SagaEcommerce.OrderService.Messaging;
+using SagaEcommerce.OrderService.Persistence;
+using SagaEcommerce.Shared.Constants;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var connectionString = builder.Configuration.GetConnectionString("Default")
+    ?? "Host=localhost;Port=5432;Database=sagadb;Username=saga;Password=saga123";
+
+builder.Services.Configure<SimulationOptions>(options =>
+{
+    options.FailOrderCreation = builder.Configuration.GetValue("SIMULATE_ORDER_FAILURE", false)
+        || builder.Configuration.GetValue<bool>($"{SimulationOptions.SectionName}:FailOrderCreation");
+});
+
+builder.Services.AddRabbitMqMessaging(builder.Configuration);
+builder.Services.AddDbContext<OrderDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.AddScoped<IIdempotencyStore, EfIdempotencyStore<OrderDbContext>>();
+builder.Services.AddScoped<OrderCommandHandler>();
+
+builder.Services.AddHostedService(sp => new RabbitMqConsumerHostedService(
+    sp,
+    sp.GetRequiredService<IMessageBus>(),
+    Microsoft.Extensions.Options.Options.Create(
+        builder.Configuration.GetSection(RabbitMqOptions.SectionName).Get<RabbitMqOptions>()
+        ?? new RabbitMqOptions()),
+    sp.GetRequiredService<ILogger<RabbitMqConsumerHostedService>>(),
+    Queues.OrderCommands,
+    [RoutingKeys.CreateOrder, RoutingKeys.CancelOrder],
+    OrderMessageDispatcher.DispatchAsync));
+
+var app = builder.Build();
+
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<OrderDbContext>();
+    await db.Database.EnsureCreatedAsync();
+}
+
+app.MapGet("/health", () => Results.Ok(new { status = "healthy", service = "order" }));
+app.Run();

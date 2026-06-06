@@ -1,0 +1,147 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: saga
+      POSTGRES_PASSWORD: saga123
+      POSTGRES_DB: sagadb
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saga -d sagadb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: saga
+      RABBITMQ_DEFAULT_PASS: saga123
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime-orchestrator
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=sagadb;Username=saga;Password=saga123
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__Username: saga
+      RabbitMq__Password: saga123
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "5101:8080"
+
+  order-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime-order
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=sagadb;Username=saga;Password=saga123
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__Username: saga
+      RabbitMq__Password: saga123
+      SIMULATE_ORDER_FAILURE: ${SIMULATE_ORDER_FAILURE:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      orchestrator:
+        condition: service_started
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime-payment
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=sagadb;Username=saga;Password=saga123
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__Username: saga
+      RabbitMq__Password: saga123
+      SIMULATE_PAYMENT_FAILURE: ${SIMULATE_PAYMENT_FAILURE:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  inventory-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime-inventory
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=sagadb;Username=saga;Password=saga123
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__Username: saga
+      RabbitMq__Password: saga123
+      SIMULATE_INVENTORY_FAILURE: ${SIMULATE_INVENTORY_FAILURE:-false}
+    ports:
+      - "5203:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  shipping-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime-shipping
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=sagadb;Username=saga;Password=saga123
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__Username: saga
+      RabbitMq__Password: saga123
+      SIMULATE_SHIPPING_FAILURE: ${SIMULATE_SHIPPING_FAILURE:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Orchestrator__BaseUrl: http://orchestrator:8080
+    ports:
+      - "5000:8080"
+    depends_on:
+      - orchestrator
+
+volumes:
+  postgres_data:
